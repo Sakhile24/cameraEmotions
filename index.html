@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Face Emotion Scanner — Single Page</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#60a5fa;--muted:#94a3b8}
+    html,body{height:100%;margin:0;font-family:Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background:linear-gradient(180deg,#071029 0%, #071827 100%);color:#e6eef8}
+    .container{max-width:900px;margin:28px auto;padding:20px;border-radius:14px;background:linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.02));box-shadow:0 8px 30px rgba(2,6,23,0.6)}
+    header{display:flex;align-items:center;justify-content:space-between}
+    h1{font-size:20px;margin:0}
+    p.lead{margin:6px 0 18px;color:var(--muted)}
+    .stage{display:grid;grid-template-columns:1fr 320px;gap:18px}
+    .video-card{background:var(--card);padding:14px;border-radius:12px;display:flex;flex-direction:column;gap:10px}
+    video{width:100%;height:420px;background:#000;border-radius:8px;object-fit:cover}
+    canvas{position:absolute;left:0;top:0}
+    .controls{display:flex;gap:10px;align-items:center}
+    button{background:var(--accent);border:none;padding:10px 14px;border-radius:10px;color:#04243a;font-weight:600;cursor:pointer}
+    button.secondary{background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--muted);font-weight:600}
+    .panel{background:transparent;padding:12px;border-radius:10px}
+    .emotion-list{display:flex;flex-direction:column;gap:10px}
+    .emotion{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.02)}
+    .bar{height:8px;border-radius:6px;background:rgba(255,255,255,0.04);overflow:hidden;margin-left:8px;flex:1}
+    .bar > i{display:block;height:100%;background:linear-gradient(90deg,#60a5fa,#38bdf8);width:0%}
+    .status{font-size:13px;color:var(--muted)}
+    footer{margin-top:12px;color:var(--muted);font-size:13px}
+    .top-right{display:flex;gap:8px;align-items:center}
+    .note{font-size:13px;color:var(--muted)}
+    @media (max-width:880px){.stage{grid-template-columns:1fr}video{height:320px}}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Face Emotion Scanner</h1>
+        <p class="lead">Open your camera, the page will scan your face and show detected emotions — no login required.</p>
+      </div>
+      <div class="top-right">
+        <div class="note">Privacy: Processing runs locally in your browser.</div>
+      </div>
+    </header>
+
+    <section class="stage">
+      <div class="video-card">
+        <div style="position:relative">
+          <video id="video" autoplay muted playsinline></video>
+          <canvas id="overlay" style="position:absolute;right:0;bottom:0;pointer-events:none"></canvas>
+        </div>
+
+        <div class="controls">
+          <button id="startBtn">Start Camera & Scan</button>
+          <button id="stopBtn" class="secondary" disabled>Stop</button>
+          <div class="status" id="status">Models not loaded</div>
+        </div>
+
+        <div style="margin-top:6px;color:var(--muted);font-size:13px">Tip: Run this page from <strong>localhost</strong> or HTTPS (required by camera API).</div>
+      </div>
+
+      <aside class="panel">
+        <h3 style="margin:0 0 8px 0">Detected Emotions</h3>
+        <div id="dominant" style="font-size:18px;font-weight:700;margin-bottom:12px">—</div>
+        <div class="emotion-list" id="emotionList">
+          <!-- entries injected by JS -->
+        </div>
+
+        <div style="margin-top:12px">
+          <strong>Confidence:</strong>
+          <div id="rawConfidence" class="status">—</div>
+        </div>
+
+        <footer>
+          <div>How it works: this example uses <em>face-api.js</em> expression recognition models running client-side. It infers emotions from facial landmarks and expressions — results are probabilistic, not clinical.</div>
+        </footer>
+      </aside>
+    </section>
+  </div>
+
+  <!-- face-api.js from CDN -->
+  <script src="https://unpkg.com/face-api.js/dist/face-api.min.js"></script>
+  <script>
+    // Configuration
+    const video = document.getElementById('video')
+    const overlay = document.getElementById('overlay')
+    const status = document.getElementById('status')
+    const startBtn = document.getElementById('startBtn')
+    const stopBtn = document.getElementById('stopBtn')
+    const dominantEl = document.getElementById('dominant')
+    const emotionListEl = document.getElementById('emotionList')
+    const rawConfidenceEl = document.getElementById('rawConfidence')
+
+    // MODEL_URL: Try loading weights from jsdelivr (mirror of repo). If that fails, user should host a local ./models folder.
+    const MODEL_URL = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@master/weights/'
+
+    let stream = null
+    let detectionInterval = null
+
+    async function loadModels() {
+      status.textContent = 'Loading models...'
+      try {
+        // load the lightweight tiny face detector + expression model
+        await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL)
+        await faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL)
+        await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL)
+        status.textContent = 'Models loaded — ready'
+      } catch (err) {
+        console.error(err)
+        status.textContent = 'Model load failed. If this happens, download the models and serve them from ./models or ensure the MODEL_URL is reachable.'
+      }
+    }
+
+    async function startCamera() {
+      startBtn.disabled = true
+      status.textContent = 'Starting camera...'
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false })
+        video.srcObject = stream
+        await video.play()
+        stopBtn.disabled = false
+        status.textContent = 'Camera started — scanning'
+
+        // adjust overlay size
+        overlay.width = video.videoWidth || 640
+        overlay.height = video.videoHeight || 480
+
+        startDetectionLoop()
+      } catch (err) {
+        console.error(err)
+        status.textContent = 'Could not access camera. Check permissions and that you are on HTTPS or localhost.'
+        startBtn.disabled = false
+      }
+    }
+
+    function stopCamera() {
+      stopBtn.disabled = true
+      status.textContent = 'Stopping...'
+      if (detectionInterval) { clearInterval(detectionInterval); detectionInterval = null }
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop())
+        stream = null
+      }
+      // clear overlays
+      const ctx = overlay.getContext('2d')
+      ctx.clearRect(0,0,overlay.width,overlay.height)
+      status.textContent = 'Stopped'
+      startBtn.disabled = false
+    }
+
+    function drawDetections(detections) {
+      const ctx = overlay.getContext('2d')
+      ctx.clearRect(0,0,overlay.width,overlay.height)
+      if (!detections) return
+
+      detections.forEach(det => {
+        const { x, y, width, height } = det.detection.box
+        ctx.strokeStyle = 'rgba(96,165,250,0.9)'
+        ctx.lineWidth = 2
+        ctx.strokeRect(x, y, width, height)
+      })
+    }
+
+    function updateEmotionUI(expressions) {
+      // expressions is a map of emotion -> score
+      const items = Object.entries(expressions).sort((a,b) => b[1] - a[1])
+      const dominant = items[0]
+      dominantEl.textContent = dominant ? `${capitalize(dominant[0])} (${(dominant[1]*100).toFixed(1)}%)` : '—'
+      rawConfidenceEl.textContent = dominant ? `${(dominant[1]*100).toFixed(2)}%` : '—'
+
+      // build list
+      emotionListEl.innerHTML = ''
+      for (const [name, value] of items) {
+        const wrap = document.createElement('div')
+        wrap.className = 'emotion'
+        const title = document.createElement('div')
+        title.textContent = capitalize(name)
+        title.style.minWidth = '72px'
+        const barWrap = document.createElement('div')
+        barWrap.className = 'bar'
+        const bar = document.createElement('i')
+        bar.style.width = `${(value*100).toFixed(1)}%`
+        barWrap.appendChild(bar)
+        const val = document.createElement('div')
+        val.textContent = `${(value*100).toFixed(1)}%`
+        val.style.marginLeft = '8px'
+        wrap.appendChild(title)
+        wrap.appendChild(barWrap)
+        wrap.appendChild(val)
+        emotionListEl.appendChild(wrap)
+      }
+    }
+
+    function capitalize(s){ return s.charAt(0).toUpperCase()+s.slice(1) }
+
+    async function startDetectionLoop(){
+      const options = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 })
+
+      detectionInterval = setInterval(async () => {
+        if (video.paused || video.ended) return
+        // detect single face with expressions
+        const result = await faceapi.detectAllFaces(video, options).withFaceLandmarks().withFaceExpressions()
+        if (result && result.length>0){
+          // draw boxes
+          drawDetections(result)
+          // pick the first face
+          const expressions = result[0].expressions
+          updateEmotionUI(expressions)
+        } else {
+          // clear UI
+          drawDetections([])
+          dominantEl.textContent = 'No face detected'
+          rawConfidenceEl.textContent = '—'
+          emotionListEl.innerHTML = ''
+        }
+      }, 250) // 4 checks per second
+    }
+
+    // Wire up
+    startBtn.addEventListener('click', async () => {
+      startBtn.disabled = true
+      if (!faceapi.nets.tinyFaceDetector.params) {
+        await loadModels()
+      }
+      await startCamera()
+    })
+
+    stopBtn.addEventListener('click', () => stopCamera())
+
+    // On load, pre-load models (non-blocking)
+    (async ()=>{
+      try{ await loadModels() }catch(e){console.warn('preload failed',e)}
+    })()
+
+    // Clean up if user navigates away
+    window.addEventListener('beforeunload', ()=>{
+      if (stream) stream.getTracks().forEach(t=>t.stop())
+    })
+  </script>
+</body>
+</html>
